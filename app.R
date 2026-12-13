@@ -24,6 +24,24 @@ ev_days <- range(as.Date(d$events$start_utc))
 days_all <- seq(ev_days[1], max(ev_days), by = 'day')
 latest <- d$power |> group_by(station) |> slice_max(hour_utc, n = 1, with_ties = FALSE) |> ungroup()
 
+# Station alerts: a station that has stopped reporting, or a resting battery voltage that disagrees with the charge estimate.
+# (The estimate is worked out from charge counting and can drift; a LiFePO4 battery at rest on 12.9 V or less is low whatever it says.)
+built <- as.POSIXct(sub(" UTC$", "", d$built_utc), tz = "UTC")
+rested <- d$power |> filter(pv_w_mean == 0, abs(charge_a_mean) < 0.5) |>
+  group_by(station) |> slice_max(hour_utc, n = 1, with_ties = FALSE) |> ungroup()
+alerts <- bind_rows(
+  d$status |> mutate(hrs = as.numeric(difftime(built, as.POSIXct(reported_utc, format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"), units = "hours"))) |>
+    filter(hrs > 30) |>
+    transmute(station, text = sprintf("No report for %.0f hours (last report %s UTC).", hrs, sub("Z$", "", sub("T", " ", reported_utc)))),
+  rested |> filter(batt_v_mean < 12.6) |>
+    transmute(station, text = sprintf("Battery nearly empty: %.2f V at rest (%s UTC).", batt_v_mean, format(hour_utc, "%d %b %H:%M"))),
+  rested |> filter(batt_v_mean >= 12.6, batt_v_mean < 12.9, soc_est_pct_end >= 40) |>
+    transmute(station, text = sprintf("Voltage at rest is %.2f V, which is low for a charge estimate of %.0f%%; the estimate may be too high (%s UTC).",
+                                      batt_v_mean, soc_est_pct_end, format(hour_utc, "%d %b %H:%M")))) |>
+  arrange(station)
+alert_ui <- if (nrow(alerts) == 0) div(class = "alert alert-success", "No station alerts.") else
+  tagList(lapply(seq_len(nrow(alerts)), function(i) div(class = "alert alert-danger", strong(alerts$station[i]), " ", alerts$text[i])))
+
 ui <- page_navbar(
   title = "RLGB radio tracking", theme = bs_theme(version = 5, preset = "flatly"),
   header = tags$head(tags$meta(name = "robots", content = "noindex, nofollow, noarchive")),
@@ -36,6 +54,7 @@ ui <- page_navbar(
     card(card_header("Every fish"), DTOutput("fish_tbl")),
     card(card_header("Detections by time"), plotlyOutput("timeline", height = 420))),
   nav_panel("Stations",
+    alert_ui,
     layout_columns(fill = FALSE, !!!lapply(seq_len(nrow(latest)), function(i)
       value_box(latest$station[i], sprintf("%.0f%%", latest$soc_est_pct_end[i]), 
                 sprintf("%.2f V, %.1f C at %s", latest$batt_v_mean[i], latest$temp_c_mean[i], format(latest$hour_utc[i], "%d %b %H:%M")),
