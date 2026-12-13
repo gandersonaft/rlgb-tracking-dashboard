@@ -59,6 +59,7 @@ fc_tbl_ui <- if (fc_ok) card(card_header("Forecast summary"), DTOutput("fc_tbl")
 
 ui <- page_navbar(
   title = "RLGB radio tracking", theme = bs_theme(version = 5, preset = "flatly"),
+  fillable = FALSE,   # let each tab scroll at its natural height instead of squeezing every card onto one screen
   header = tags$head(tags$meta(name = "robots", content = "noindex, nofollow, noarchive")),
   nav_panel("Fish",
     layout_columns(fill = FALSE,
