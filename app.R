@@ -42,6 +42,21 @@ alerts <- bind_rows(
 alert_ui <- if (nrow(alerts) == 0) div(class = "alert alert-success", "No station alerts.") else
   tagList(lapply(seq_len(nrow(alerts)), function(i) div(class = "alert alert-danger", strong(alerts$station[i]), " ", alerts$text[i])))
 
+# 14-day forecast (built by solar_forecast.R into data/rlgb.rds); the app only reads it. NULL when the weather fetch failed.
+fc <- d$forecast
+fc_ok <- is.list(fc) && is.data.frame(fc$daily) && nrow(fc$daily) > 0 && is.data.frame(fc$summary) && is.data.frame(fc$calibration)
+fc_na <- card(card_header("Battery charge and solar forecast"),
+              p(class = "text-muted", "The 14-day weather forecast is not available for this update; it returns with the next daily build."))
+fc_note <- paste("Forecast from Open-Meteo (tilted irradiance and the ECMWF 51-member ensemble), calibrated on each station's own power log.",
+                 "Bands show weather uncertainty only, not the uncertainty in each station's starting charge, which is an estimate (it counts charge in and",
+                 "out and can drift until the battery reaches float). Charging stops below about 5 C at RLGB-2 and RLGB-3 and below 2 C at RLGB-1.")
+fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), plotlyOutput("fc_soc", height = 340),
+                             p(class = "text-muted small", fc_note)) else fc_na
+fc_pv_ui <- if (fc_ok) card(card_header("Forecast solar energy per day (Wh): median, 10 to 90% range, and the single best forecast (diamond)"),
+                            plotlyOutput("fc_pv", height = 420),
+                            p(class = "text-muted small", "Triangle: the cold cut-off costs charging that day (more than 15 Wh). Star: snow on the ground (over 1 cm).")) else NULL
+fc_tbl_ui <- if (fc_ok) card(card_header("Forecast summary"), DTOutput("fc_tbl")) else NULL
+
 ui <- page_navbar(
   title = "RLGB radio tracking", theme = bs_theme(version = 5, preset = "flatly"),
   header = tags$head(tags$meta(name = "robots", content = "noindex, nofollow, noarchive")),
@@ -60,7 +75,10 @@ ui <- page_navbar(
                 sprintf("%.2f V, %.1f C at %s", latest$batt_v_mean[i], latest$temp_c_mean[i], format(latest$hour_utc[i], "%d %b %H:%M")),
                 theme = "primary"))),
     card(card_header("Battery charge estimate (%)"), plotlyOutput("soc", height = 300)),
+    fc_soc_ui,
     card(card_header("Solar energy per day (Wh) and peak panel power (W)"), plotlyOutput("solar", height = 300)),
+    fc_pv_ui,
+    fc_tbl_ui,
     card(card_header("Battery temperature (C); the charger appears to stop below 5 C"), plotlyOutput("temp", height = 300))),
   nav_panel("Map",
     layout_sidebar(
@@ -105,6 +123,67 @@ server <- function(input, output, session) {
     ggplotly(ggplot(s, aes(day, wh, colour = station, group = station, text = sprintf("%s %s<br>%.0f Wh, peak %.0f W", station, day, wh, peak))) +
       geom_line() + geom_point() + scale_colour_manual(values = stn_cols) + labs(x = NULL, y = "Wh per day", colour = NULL) + theme_minimal(), tooltip = "text")
   })
+  if (fc_ok) {
+    output$fc_soc <- renderPlotly({
+      obs <- d$power |> filter(hour_utc >= max(hour_utc) - 14 * 86400, is.finite(soc_est_pct_end))
+      fd <- bind_rows(fc$anchor |> transmute(station, time, p10 = soc_p10, p50 = soc_p50, p90 = soc_p90),
+                      fc$daily |> transmute(station, time = as.POSIXct(day + 1), p10 = soc_p10, p50 = soc_p50, p90 = soc_p90))
+      p <- ggplot() +
+        geom_ribbon(data = fd, aes(time, ymin = p10, ymax = p90, fill = station, group = station), alpha = .18) +
+        geom_line(data = obs, aes(hour_utc, soc_est_pct_end, colour = station, group = station,
+                                  text = sprintf("%s %s UTC<br>%.0f%% (estimate)", station, format(hour_utc, "%d %b %H:%M"), soc_est_pct_end))) +
+        geom_line(data = fd, aes(time, p50, colour = station, group = station,
+                                 text = sprintf("%s end of %s<br>forecast %.0f%% (10 to 90%%: %.0f to %.0f%%)", station,
+                                                format(time - 3600, "%d %b"), p50, p10, p90)), linetype = 2) +
+        geom_hline(yintercept = c(30, 20), linetype = 3, colour = "grey50") +
+        scale_colour_manual(values = stn_cols) + scale_fill_manual(values = stn_cols, guide = "none") +
+        labs(x = NULL, y = "%", colour = NULL) + theme_minimal()
+      g <- ggplotly(p, tooltip = "text")
+      seen <- character()   # one clean legend entry per station (plotly names the grouped traces "(RLGB-1,1)")
+      for (i in seq_along(g$x$data)) {
+        nm <- g$x$data[[i]]$name
+        if (is.null(nm) || !grepl("^\\(RLGB-[0-9]", nm)) next
+        st <- sub("^\\((RLGB-[0-9]).*$", "\\1", nm)
+        g$x$data[[i]]$name <- st
+        g$x$data[[i]]$showlegend <- !st %in% seen
+        seen <- c(seen, st)
+      }
+      g
+    })
+    output$fc_pv <- renderPlotly({
+      f <- fc$daily |> mutate(cold = cold_lost_wh_det > 15, snow = snow_cm_max > 1,
+                              tip = sprintf("%s %s<br>%.0f Wh (10 to 90%%: %.0f to %.0f)<br>best forecast %.0f Wh%s%s", station, format(day, "%a %d %b"),
+                                            pv_wh_p50, pv_wh_p10, pv_wh_p90, pv_wh_det,
+                                            ifelse(cold, sprintf("<br>cold cut-off loses %.0f Wh", cold_lost_wh_det), ""),
+                                            ifelse(snow, sprintf("<br>snow %.0f cm", snow_cm_max), "")))
+      yb <- -0.05 * max(f$pv_wh_p90, 1)
+      p <- ggplot(f, aes(day)) +
+        geom_col(aes(y = pv_wh_p50, fill = station, text = tip), width = .7) +
+        geom_linerange(aes(ymin = pv_wh_p10, ymax = pv_wh_p90), colour = "grey35") +
+        geom_point(aes(y = pv_wh_det, text = tip), shape = 18, size = 2.5, colour = "grey15") +
+        geom_point(data = filter(f, cold), aes(y = yb, text = tip), shape = 17, colour = "#2c7fb8", size = 2) +
+        geom_point(data = filter(f, snow), aes(y = 2 * yb, text = tip), shape = 8, colour = "#2c7fb8", size = 2) +
+        facet_wrap(~station, ncol = 1) + scale_fill_manual(values = stn_cols, guide = "none") +
+        labs(x = NULL, y = "Wh per day") + theme_minimal()
+      ggplotly(p, tooltip = "text")
+    })
+    output$fc_tbl <- renderDT({
+      cs <- fc$calibration; sm <- fc$summary
+      t <- cs |> left_join(sm, by = "station") |> transmute(
+        Station = station,
+        `Starting charge` = sprintf("%.0f%% (%s%s)", soc_start_pct, ifelse(soc_source == "BMS", "BMS", "estimate"),
+                                    ifelse(is.finite(soc_unc_pct), sprintf(", +/-%.0f%%", soc_unc_pct), "")),
+        `7 days: median (10 to 90%)` = sprintf("%.0f%% (%.0f to %.0f)", soc_7d_p50, soc_7d_p10, soc_7d_p90),
+        `14 days: median (10 to 90%)` = sprintf("%.0f%% (%.0f to %.0f)", soc_14d_p50, soc_14d_p10, soc_14d_p90),
+        `Chance below 30% / 20%` = sprintf("%.0f%% / %.0f%%", 100 * prob_lt30, 100 * prob_lt20),
+        `Cold cut-off days` = cold_days_det,
+        `Calibration` = ifelse(is.finite(cal_r2), sprintf("R2 %.2f, %d days%s", cal_r2, cal_days, ifelse(provisional, ", provisional", "")),
+                              sprintf("default gain%s", ifelse(provisional, ", provisional", ""))),
+        Note = ifelse(is.na(soc_flag), "", soc_flag))
+      datatable(t, rownames = FALSE, options = list(dom = "t", scrollX = TRUE),
+                caption = paste("Generated", fc$generated_utc, "- the next 14 days from tomorrow (UTC)."))
+    })
+  }
   output$temp <- renderPlotly(ggplotly(ggplot(d$power, aes(hour_utc, temp_c_mean, colour = station)) + geom_line() +
     geom_hline(yintercept = 5, linetype = 2, colour = "grey40") + scale_colour_manual(values = stn_cols) +
     labs(x = NULL, y = "C", colour = NULL) + theme_minimal()))
