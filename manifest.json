@@ -2001,9 +2001,9 @@
         "Repository": "RSPM",
         "Date/Publication": "2026-04-10 17:00:09 UTC",
         "Built": "R 4.6.0; x86_64-pc-linux-gnu; 2026-08-12 20:25:58 UTC; unix",
-        "RemoteType": "standard",
-        "RemotePkgRef": "purrr",
-        "RemoteRef": "purrr",
+        "RemoteType": "any",
+        "RemotePkgRef": "any::purrr",
+        "RemoteRef": "any::purrr",
         "RemoteRepos": "https://packagemanager.posit.co/cran/__linux__/resolute/latest",
         "RemotePkgPlatform": "x86_64-pc-linux-gnu-ubuntu-26.04",
         "RemoteSha": "1.2.2"
@@ -2694,7 +2694,7 @@
       "Repository": "https://packagemanager.posit.co/cran/latest",
       "description": {
         "Package": "units",
-        "Version": "1.0-1",
+        "Version": "1.1-0",
         "Title": "Measurement Units for R Vectors",
         "Authors@R": "c(person(\"Edzer\", \"Pebesma\", role = c(\"aut\", \"cre\"), email = \"edzer.pebesma@uni-muenster.de\", comment = c(ORCID = \"0000-0001-8049-7069\")),\n    person(\"Thomas\", \"Mailund\", role = \"aut\", email = \"mailund@birc.au.dk\"),\n    person(\"Tomasz\", \"Kalinowski\", role = \"aut\"),\n    person(\"James\", \"Hiebert\", role = \"ctb\"),\n    person(\"Iñaki\", \"Ucar\", role = \"aut\", email = \"iucar@fedoraproject.org\", comment = c(ORCID = \"0000-0001-6403-5550\")),\n    person(\"Thomas Lin\", \"Pedersen\", role = \"ctb\")\n    )",
         "Depends": "R (>= 3.5.0)",
@@ -2707,22 +2707,22 @@
         "License": "GPL-2",
         "URL": "https://r-quantities.github.io/units/,\nhttps://github.com/r-quantities/units",
         "BugReports": "https://github.com/r-quantities/units/issues",
-        "RoxygenNote": "7.3.3",
         "Encoding": "UTF-8",
         "Config/testthat/edition": "3",
+        "Config/roxygen2/version": "8.1.2",
         "NeedsCompilation": "yes",
-        "Packaged": "2026-03-09 14:34:42 UTC; edzer",
+        "Packaged": "2026-12-12 16:58:01 UTC; edzer",
         "Author": "Edzer Pebesma [aut, cre] (ORCID:\n    <https://orcid.org/0000-0001-8049-7069>),\n  Thomas Mailund [aut],\n  Tomasz Kalinowski [aut],\n  James Hiebert [ctb],\n  Iñaki Ucar [aut] (ORCID: <https://orcid.org/0000-0001-6403-5550>),\n  Thomas Lin Pedersen [ctb]",
         "Maintainer": "Edzer Pebesma <edzer.pebesma@uni-muenster.de>",
         "Repository": "RSPM",
-        "Date/Publication": "2026-03-11 11:20:02 UTC",
-        "Built": "R 4.6.0; x86_64-pc-linux-gnu; 2026-08-12 20:25:14 UTC; unix",
+        "Date/Publication": "2026-12-14 07:10:02 UTC",
+        "Built": "R 4.6.0; x86_64-pc-linux-gnu; 2026-12-15 03:36:11 UTC; unix",
         "RemoteType": "standard",
         "RemotePkgRef": "units",
         "RemoteRef": "units",
         "RemoteRepos": "https://packagemanager.posit.co/cran/__linux__/resolute/latest",
         "RemotePkgPlatform": "x86_64-pc-linux-gnu-ubuntu-26.04",
-        "RemoteSha": "1.0-1"
+        "RemoteSha": "1.1-0"
       }
     },
     "utf8": {
@@ -3042,7 +3042,7 @@
       "checksum": "dd37bcd4d9489c42cb24b7fe1a9e2bf2"
     },
     "data/rlgb.rds": {
-      "checksum": "cdee920ab86dd8248be0866c48dba05a"
+      "checksum": "15a064f4f0a0460bc9080e87c1501afd"
     }
   },
   "users": null
