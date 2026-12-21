@@ -49,7 +49,7 @@ fc_na <- card(card_header("Battery charge and solar forecast"),
               p(class = "text-muted", "The 14-day weather forecast is not available for this update; it returns with the next daily build."))
 fc_note <- paste("Forecast from Open-Meteo (tilted irradiance and the ECMWF 51-member ensemble), calibrated on each station's own power log.",
                  "Bands show weather uncertainty only, not the uncertainty in each station's starting charge, which is an estimate (it counts charge in and",
-                 "out and can drift until the battery reaches float). Charging stops below 2 C at all three stations (resuming at 4 C). "Days left with no sun" is how long the battery would last from its starting charge with no solar at all, down to a 10% reserve, at the recent load.")
+                 "out and can drift until the battery reaches float). Charging stops below 2 C at all three stations (resuming at 4 C). The Days left with no sun figure is how long the battery would last from its starting charge with no solar at all, down to a 10% reserve, at the recent load.")
 fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), plotlyOutput("fc_soc", height = 340),
                              p(class = "text-muted small", fc_note)) else fc_na
 fc_pv_ui <- if (fc_ok) card(card_header("Forecast solar energy per day (Wh): median, 10 to 90% range, and the single best forecast (diamond)"),
