@@ -49,7 +49,7 @@ fc_na <- card(card_header("Battery charge and solar forecast"),
               p(class = "text-muted", "The 14-day weather forecast is not available for this update; it returns with the next daily build."))
 fc_note <- paste("Forecast from Open-Meteo (tilted irradiance and the ECMWF 51-member ensemble), calibrated on each station's own power log.",
                  "Bands show weather uncertainty only, not the uncertainty in each station's starting charge, which is an estimate (it counts charge in and",
-                 "out and can drift until the battery reaches float). Charging stops below about 5 C at RLGB-2 and RLGB-3 and below 2 C at RLGB-1.")
+                 "out and can drift until the battery reaches float). Charging stops below 2 C at all three stations (resuming at 4 C). "Days left with no sun" is how long the battery would last from its starting charge with no solar at all, down to a 10% reserve, at the recent load.")
 fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), plotlyOutput("fc_soc", height = 340),
                              p(class = "text-muted small", fc_note)) else fc_na
 fc_pv_ui <- if (fc_ok) card(card_header("Forecast solar energy per day (Wh): median, 10 to 90% range, and the single best forecast (diamond)"),
@@ -176,6 +176,7 @@ server <- function(input, output, session) {
                                     ifelse(is.finite(soc_unc_pct), sprintf(", +/-%.0f%%", soc_unc_pct), "")),
         `7 days: median (10 to 90%)` = sprintf("%.0f%% (%.0f to %.0f)", soc_7d_p50, soc_7d_p10, soc_7d_p90),
         `14 days: median (10 to 90%)` = sprintf("%.0f%% (%.0f to %.0f)", soc_14d_p50, soc_14d_p10, soc_14d_p90),
+        `Days left with no sun` = sprintf("%.0f", days_no_sun),
         `Chance below 30% / 20%` = sprintf("%.0f%% / %.0f%%", 100 * prob_lt30, 100 * prob_lt20),
         `Cold cut-off days` = cold_days_det,
         `Calibration` = ifelse(is.finite(cal_r2), sprintf("R2 %.2f, %d days%s", cal_r2, cal_days, ifelse(provisional, ", provisional", "")),
@@ -186,7 +187,7 @@ server <- function(input, output, session) {
     })
   }
   output$temp <- renderPlotly(ggplotly(ggplot(d$power, aes(hour_utc, temp_c_mean, colour = station)) + geom_line() +
-    geom_hline(yintercept = 5, linetype = 2, colour = "grey40") + scale_colour_manual(values = stn_cols) +
+    geom_hline(yintercept = 2, linetype = 2, colour = "grey40") + scale_colour_manual(values = stn_cols) +
     labs(x = NULL, y = "C", colour = NULL) + theme_minimal()))
   ev_sel <- reactive({
     e <- d$events |> filter(as.Date(start_utc) >= input$days[1], as.Date(start_utc) <= input$days[2])
