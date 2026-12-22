@@ -1392,9 +1392,9 @@
         "Repository": "RSPM",
         "Date/Publication": "2025-03-27 06:40:02 UTC",
         "Built": "R 4.6.0; x86_64-pc-linux-gnu; 2026-08-12 20:24:37 UTC; unix",
-        "RemoteType": "standard",
-        "RemotePkgRef": "jsonlite",
-        "RemoteRef": "jsonlite",
+        "RemoteType": "any",
+        "RemotePkgRef": "any::jsonlite",
+        "RemoteRef": "any::jsonlite",
         "RemoteRepos": "https://packagemanager.posit.co/cran/__linux__/resolute/latest",
         "RemotePkgPlatform": "x86_64-pc-linux-gnu-ubuntu-26.04",
         "RemoteSha": "2.0.0"
@@ -3257,7 +3257,7 @@
       "checksum": "42004c09f83d9bfe3816b867c68723ae"
     },
     "data/rlgb.rds": {
-      "checksum": "8e96b470ce2ecf560a60e3f7cc73f247"
+      "checksum": "e31ec55e01dea5d7e173b3b52e3cbd79"
     }
   },
   "users": null
