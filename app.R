@@ -78,18 +78,44 @@ fc_words_ui <- if (fc_ok) tagList(
               tags$dt("With no sun at all"), tags$dd("How long the battery would last with no charging, down to 10%, at the recent rate of use."),
               tags$dt("OK, Watch, Act"), tags$dd("From the lowest poor-weather point: OK is 40% or more, Watch is 20 to 40%, Act is under 20%."))),
     accordion_panel("Full forecast figures", DTOutput("fc_tbl")))) else NULL
+stns <- sort(unique(d$power$station))
+tab_keys <- c("All together", stns)
+key_id <- function(prefix, k) paste0(prefix, "_", if (k == "All together") "all" else gsub("-", "", k))
+stn_tabs <- function(prefix, height)
+  do.call(navset_pill, c(lapply(tab_keys, function(k) nav_panel(k, plotlyOutput(key_id(prefix, k), height = height))),
+                         list(id = paste0(prefix, "_tab"))))
+reset_btn <- function(id) actionButton(id, "Reset view", class = "btn-sm btn-outline-primary align-self-start")
+
+# hourly rows with the missing hours left blank (so lines break instead of bridging a gap), and daily solar totals
+hourly <- d$power |> group_by(station) |>
+  group_modify(function(x, g) tibble(hour_utc = seq(min(x$hour_utc), max(x$hour_utc), by = 3600)) |> left_join(x, by = "hour_utc")) |>
+  ungroup()
+day_tot <- d$power |> mutate(day = as.Date(hour_utc)) |> group_by(station, day) |>
+  summarise(wh = sum(pv_w_mean * minutes / 60, na.rm = TRUE), hours = sum(minutes > 0, na.rm = TRUE),
+            peak = suppressWarnings(max(pv_w_max, na.rm = TRUE)), .groups = "drop") |>
+  mutate(wh = ifelse(hours > 0, wh, NA), peak = ifelse(is.finite(peak), peak, NA)) |>
+  group_by(station) |> complete(day = seq(min(day), max(day), by = "day")) |> ungroup()
+
+hist_ui <- card(
+  card_header("Measured: battery charge, solar energy per day and peak panel power"),
+  radioButtons("hist_span", NULL, c("Last 14 days", "Last 30 days", "Full range"), selected = "Full range", inline = TRUE),
+  reset_btn("hist_reset"),
+  stn_tabs("hist", 620),
+  p(class = "text-muted small", "Drag across a chart to zoom in; Reset view puts it back.",
+    "RLGB-1 charge before 16 Dec came from its BMS, which was stuck near 100%, so it is not reliable."))
 comb_ui <- if (fc_ok) card(
-  card_header("Solar energy per day and battery charge: last 14 days and next 14"),
-  radioButtons("comb_stn", NULL, fc_st$station, selected = fc_st$station[which.min(fc_st$min_soc_14d_p10)], inline = TRUE),
-  plotlyOutput("comb", height = 520),
+  card_header("Forecast: solar energy per day and battery charge, last 14 days and next 14"),
+  reset_btn("comb_reset"),
+  stn_tabs("comb", 560),
   p(strong("How to read it."), "The two halves share the same days, so read straight down.",
+    "On All together each colour is a station, solid for measured and dashed for forecast; the rest of this note is about the single-station tabs.",
     "Orange bars are the energy the panel put in each day, in watt-hours (Wh). The dashed red line is what the station uses in a day:",
     "a bar above it means the battery gains that day, a bar below it means the battery loses.",
     "Paler bars are forecast, and the thin line on each shows the likely range of weather (8 in 10).",
     "The blue line is the charge estimate, dashed once it is a forecast, with the same range shaded.",
     "A blue triangle marks a day when frost is expected to stop charging.",
     "A thin line with no bar means at least half the weather runs have no charge at all that day, because of frost.")) else NULL
-fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), plotlyOutput("fc_soc", height = 340),
+fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), reset_btn("fcsoc_reset"), stn_tabs("fcsoc", 360),
                              p(class = "text-muted small", fc_note)) else fc_na
 ui <- page_navbar(
   title = "RLGB radio tracking", theme = bs_theme(version = 5, preset = "flatly"),
@@ -102,24 +128,25 @@ ui <- page_navbar(
       value_box("Never heard", sum(fish$status == "Never heard"), theme = "secondary"),
       value_box("Latest decoded day (UTC)", d$last_day)),
     card(card_header("Every fish"), DTOutput("fish_tbl")),
-    card(card_header("Detections by time"), plotlyOutput("timeline", height = 420))),
+    card(card_header("Detections by time"), reset_btn("timeline_reset"), plotlyOutput("timeline", height = 420))),
   nav_panel("Stations",
     alert_ui,
     layout_columns(fill = FALSE, !!!lapply(seq_len(nrow(latest)), function(i)
       value_box(latest$station[i], sprintf("%.0f%%", latest$soc_est_pct_end[i]), 
                 sprintf("%.2f V, %.1f C at %s", latest$batt_v_mean[i], latest$temp_c_mean[i], format(latest$hour_utc[i], "%d %b %H:%M")),
                 theme = "primary"))),
+    hist_ui,
     comb_ui,
     fc_words_ui,
     fc_soc_ui,
-    card(card_header("Battery charge estimate, whole study (%)"), plotlyOutput("soc", height = 300)),
-    card(card_header("Solar energy per day (Wh) and peak panel power (W), whole study"), plotlyOutput("solar", height = 300)),
-    card(card_header("Battery temperature (C); charging stops below 2 C (dashed line)"), plotlyOutput("temp", height = 300))),
+    card(card_header("Battery temperature (C); charging stops below 2 C (dashed line)"), reset_btn("temp_reset"),
+         plotlyOutput("temp", height = 300))),
   nav_panel("Map",
     layout_sidebar(
       sidebar = sidebar(width = 300,
         sliderInput("days", "Dates (UTC)", min = ev_days[1], max = max(ev_days), value = range(ev_days), timeFormat = "%d %b", step = 1, animate = TRUE),
         selectInput("fish_sel", "Fish", c("All fish" = "all", setNames(as.character(fish$tag), fish$fish))),
+        actionButton("map_reset", "Reset map view", class = "btn-sm btn-outline-primary"),
         helpText("Fish are shown at the receiver that heard them; a receiver hears fish within roughly 100 m to a few hundred metres. ",
                  "Pink dots: fish heard by the mobile receiver, placed where the receiver was at the strongest burst (the fish is within a few hundred metres of it). ",
                  "Thin pink lines: mobile survey routes. ",
@@ -128,7 +155,7 @@ ui <- page_navbar(
       card(card_header("Detections in the selected dates"), DTOutput("map_tbl")))),
   nav_panel("Data",
     card(card_header("Station reports"), DTOutput("status_tbl")),
-    card(card_header("Receiver activity: pulses per day"), plotlyOutput("pulses", height = 300)),
+    card(card_header("Receiver activity: pulses per day"), reset_btn("pulses_reset"), plotlyOutput("pulses", height = 300)),
     p(class = "text-muted small", paste("Built", d$built_utc, "from the station decoder packages in the private repo. Only decoder-confirmed events",
       "after each fish's release are shown; mobile receiver events need 3 or more confirmed bursts; mobile records from before 18 Nov come from the release log. Bench beacons (T21-T23) are excluded."))))
 
@@ -141,6 +168,7 @@ server <- function(input, output, session) {
       formatStyle("Status", backgroundColor = styleEqual(st_levels, c("#d4edda", "#d1ecf1", "#e9ecef")))
   })
   output$timeline <- renderPlotly({
+    input$timeline_reset
     e <- d$events |> mutate(fish = factor(sprintf("T%02d", tag), sprintf("T%02d", 20:1)))
     p <- ggplot(e, aes(start_utc, fish, colour = station, size = bursts_decoded,
                        text = sprintf("%s %s<br>%s to %s<br>%d bursts, best %.1f dB", fish, station, format(start_utc, "%d %b %H:%M"),
@@ -149,54 +177,83 @@ server <- function(input, output, session) {
       scale_y_discrete(drop = FALSE) + labs(x = NULL, y = NULL, colour = NULL) + theme_minimal()
     ggplotly(p, tooltip = "text")
   })
-  output$soc <- renderPlotly(ggplotly(ggplot(d$power, aes(hour_utc, soc_est_pct_end, colour = station)) + geom_line() +
-    scale_colour_manual(values = stn_cols) + labs(x = NULL, y = "%", colour = NULL) + theme_minimal()))
-  output$solar <- renderPlotly({
-    s <- d$power |> mutate(day = as.Date(hour_utc)) |> group_by(station, day) |>
-      summarise(wh = sum(pv_w_mean * minutes / 60, na.rm = TRUE), peak = max(pv_w_max, na.rm = TRUE), .groups = "drop")
-    s$peak[!is.finite(s$peak)] <- NA
-    ggplotly(ggplot(s, aes(day, wh, colour = station, group = station, text = sprintf("%s %s<br>%.0f Wh, peak %.0f W", station, day, wh, peak))) +
-      geom_line() + geom_point() + scale_colour_manual(values = stn_cols) + labs(x = NULL, y = "Wh per day", colour = NULL) + theme_minimal(), tooltip = "text")
+  picked <- function(k) if (k == "All together") stns else k
+  top_legend <- list(orientation = "h", x = 0, y = 1.01, yanchor = "bottom")
+  hist_plot <- function(key, span) {
+    all <- key == "All together"; end <- max(d$power$hour_utc)
+    from <- if (span == "Last 14 days") end - 14 * 86400 else if (span == "Last 30 days") end - 30 * 86400 else min(d$power$hour_utc)
+    p1 <- plot_ly(); p2 <- plot_ly(); p3 <- plot_ly()
+    for (s in picked(key)) {
+      a <- hourly |> filter(station == s, hour_utc >= from)
+      b <- day_tot |> filter(station == s, day >= as.Date(from)) |> mutate(x = as.POSIXct(paste(day, "12:00"), tz = "UTC"))
+      cc <- if (all) stn_cols[[s]] else "#2a78d6"; cs <- if (all) stn_cols[[s]] else "#d08a00"; cp <- if (all) stn_cols[[s]] else "#8a5200"
+      txt <- sprintf("%s %s: %.0f Wh, peak %.0f W", s, format(b$day, "%d %b"), b$wh, b$peak)
+      p1 <- p1 |> add_trace(type = "scatter", mode = "lines", x = a$hour_utc, y = a$soc_est_pct_end, name = s, legendgroup = s,
+                            line = list(color = cc, width = 2), hoverinfo = "text",
+                            hovertext = sprintf("%s %s UTC: charge %.0f%%", s, format(a$hour_utc, "%d %b %H:%M"), a$soc_est_pct_end))
+      p2 <- if (all) p2 |> add_trace(type = "scatter", mode = "lines+markers", x = b$x, y = b$wh, name = s, legendgroup = s, showlegend = FALSE,
+                                     line = list(color = cs, width = 2), marker = list(color = cs, size = 5), hoverinfo = "text", hovertext = txt)
+            else p2 |> add_bars(x = b$x, y = b$wh, name = s, showlegend = FALSE, marker = list(color = cs), hoverinfo = "text", hovertext = txt)
+      p3 <- p3 |> add_trace(type = "scatter", mode = "lines+markers", x = b$x, y = b$peak, name = s, legendgroup = s, showlegend = FALSE,
+                            line = list(color = cp, width = 2), marker = list(color = cp, size = 5), hoverinfo = "text", hovertext = txt)
+    }
+    subplot(p1 |> layout(yaxis = list(title = "Charge (%)", range = c(0, 105))),
+            p2 |> layout(yaxis = list(title = "Solar (Wh/day)", rangemode = "tozero")),
+            p3 |> layout(yaxis = list(title = "Peak power (W)", rangemode = "tozero")),
+            nrows = 3, shareX = TRUE, titleY = TRUE, margin = 0.025) |>
+      layout(showlegend = all, legend = top_legend, margin = list(l = 50, r = 8, t = 8, b = 40)) |>
+      config(displayModeBar = FALSE)
+  }
+  for (k in tab_keys) local({
+    key <- k
+    output[[key_id("hist", key)]] <- renderPlotly({ input$hist_reset; hist_plot(key, input$hist_span) })
   })
   if (fc_ok) {
-    output$fc_soc <- renderPlotly({
-      obs <- d$power |> filter(hour_utc >= max(hour_utc) - 14 * 86400, is.finite(soc_est_pct_end))
-      fd <- bind_rows(fc$anchor |> transmute(station, time, p10 = soc_p10, p50 = soc_p50, p90 = soc_p90),
-                      fc$daily |> transmute(station, time = as.POSIXct(day + 1), p10 = soc_p10, p50 = soc_p50, p90 = soc_p90))
-      p <- ggplot() +
-        geom_ribbon(data = fd, aes(time, ymin = p10, ymax = p90, fill = station, group = station), alpha = .18) +
-        geom_line(data = obs, aes(hour_utc, soc_est_pct_end, colour = station, group = station,
-                                  text = sprintf("%s %s UTC<br>%.0f%% (estimate)", station, format(hour_utc, "%d %b %H:%M"), soc_est_pct_end))) +
-        geom_line(data = fd, aes(time, p50, colour = station, group = station,
-                                 text = sprintf("%s end of %s<br>forecast %.0f%% (10 to 90%%: %.0f to %.0f%%)", station,
-                                                format(time - 3600, "%d %b"), p50, p10, p90)), linetype = 2) +
-        geom_hline(yintercept = c(30, 20), linetype = 3, colour = "grey50") +
-        scale_colour_manual(values = stn_cols) + scale_fill_manual(values = stn_cols, guide = "none") +
-        labs(x = NULL, y = "%", colour = NULL) + theme_minimal()
-      g <- ggplotly(p, tooltip = "text")
-      seen <- character()   # one clean legend entry per station (plotly names the grouped traces "(RLGB-1,1)")
-      for (i in seq_along(g$x$data)) {
-        nm <- g$x$data[[i]]$name
-        if (is.null(nm) || !grepl("^\\(RLGB-[0-9]", nm)) next
-        st <- sub("^\\((RLGB-[0-9]).*$", "\\1", nm)
-        g$x$data[[i]]$name <- st
-        g$x$data[[i]]$showlegend <- !st %in% seen
-        seen <- c(seen, st)
-      }
-      g
-    })
-    output$comb <- renderPlotly({
-      st <- req(input$comb_stn); today <- as.Date(built)
+    comb_data <- function(st) {
+      today <- as.Date(built)
       seen <- d$power |> filter(station == st, as.Date(hour_utc) >= today - 13) |> arrange(hour_utc) |> group_by(day = as.Date(hour_utc)) |>
         summarise(wh = sum(pv_w_mean * minutes / 60, na.rm = TRUE), hours = sum(minutes > 0, na.rm = TRUE),
                   soc = dplyr::last(soc_est_pct_end[is.finite(soc_est_pct_end)], default = NA_real_), .groups = "drop")
       ob <- tibble(day = seq(today - 13, today, by = "day")) |> left_join(seen, by = "day") |>
         mutate(wh = ifelse(coalesce(hours, 0) > 0, wh, NA))
-      f <- fc$daily |> filter(station == st, day > today) |> arrange(day)
+      list(today = today, ob = ob, f = fc$daily |> filter(station == st, day > today) |> arrange(day),
+           from = ob |> filter(is.finite(soc)) |> slice_tail(n = 1))   # the forecast lines start at the last reading
+    }
+    lab <- function(x) format(x, "%a %d %b")
+    comb_join <- function(p1, p2, today) {
+      split <- paste(today, "12:00:00")
+      subplot(p1, p2, nrows = 2, shareX = TRUE, titleY = TRUE, heights = c(0.48, 0.52), margin = 0.04) |>
+        layout(barmode = "overlay", legend = top_legend, margin = list(l = 50, r = 8, t = 8, b = 40),
+               shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = split, x1 = split, y0 = 0, y1 = 1,
+                                  line = list(color = "#888888", width = 1, dash = "dot")))) |>
+        config(displayModeBar = FALSE)
+    }
+    comb_all <- function() {
+      p1 <- plot_ly(); p2 <- plot_ly()
+      for (s in stns) {
+        x <- comb_data(s); ob <- x$ob; f <- x$f; from <- x$from; col <- stn_cols[[s]]
+        p1 <- p1 |>
+          add_trace(type = "scatter", mode = "lines", x = ob$day, y = ob$soc, name = s, legendgroup = s, line = list(color = col, width = 3),
+                    hoverinfo = "text", hovertext = sprintf("%s %s: charge %.0f%%", s, lab(ob$day), ob$soc)) |>
+          add_trace(type = "scatter", mode = "lines", x = c(from$day, f$day), y = c(from$soc, f$soc_p50), name = s, legendgroup = s,
+                    showlegend = FALSE, line = list(color = col, width = 3, dash = "dash"), hoverinfo = "text",
+                    hovertext = c(sprintf("%s %s: charge %.0f%%", s, lab(from$day), from$soc),
+                                  sprintf("%s %s: about %.0f%% (%.0f to %.0f)", s, lab(f$day), f$soc_p50, f$soc_p10, f$soc_p90)))
+        p2 <- p2 |>
+          add_trace(type = "scatter", mode = "lines+markers", x = ob$day, y = ob$wh, name = s, legendgroup = s, showlegend = FALSE,
+                    line = list(color = col, width = 2), marker = list(color = col, size = 5), hoverinfo = "text",
+                    hovertext = sprintf("%s %s: %.0f Wh in", s, lab(ob$day), ob$wh)) |>
+          add_trace(type = "scatter", mode = "lines", x = f$day, y = f$pv_wh_p50, name = s, legendgroup = s, showlegend = FALSE,
+                    line = list(color = col, width = 2, dash = "dash"), hoverinfo = "text",
+                    hovertext = sprintf("%s %s: about %.0f Wh (%.0f to %.0f)", s, lab(f$day), f$pv_wh_p50, f$pv_wh_p10, f$pv_wh_p90))
+      }
+      comb_join(p1 |> layout(yaxis = list(title = "Charge (%)", range = c(0, 105))),
+                p2 |> layout(yaxis = list(title = "Solar (Wh per day)", rangemode = "tozero")), as.Date(built))
+    }
+    comb_one <- function(st) {
+      x <- comb_data(st); today <- x$today; ob <- x$ob; f <- x$f; from <- x$from
       use <- fc_st$use_wh[fc_st$station == st]
-      from <- ob |> filter(is.finite(soc)) |> slice_tail(n = 1)   # the forecast lines start at the last reading
       fx <- c(from$day, f$day)
-      lab <- function(x) format(x, "%a %d %b")
       p1 <- plot_ly() |>
         add_ribbons(x = fx, ymin = c(from$soc, f$soc_p10), ymax = c(from$soc, f$soc_p90), fillcolor = "rgba(42,120,214,0.18)",
                     line = list(width = 0), showlegend = FALSE, hoverinfo = "skip") |>
@@ -222,13 +279,36 @@ server <- function(input, output, session) {
       if (nrow(cold)) p2 <- p2 |> add_trace(type = "scatter", mode = "markers", x = cold$day, y = rep(top * 0.97, nrow(cold)),
                                             name = "Frost", marker = list(symbol = "triangle-up", color = "#2c7fb8", size = 9), hoverinfo = "text",
                                             hovertext = sprintf("%s: frost may stop charging", lab(cold$day)))
-      p2 <- p2 |> layout(yaxis = list(title = "Solar (Wh per day)", range = c(0, top)))
-      split <- paste(today, "12:00:00")
-      subplot(p1, p2, nrows = 2, shareX = TRUE, titleY = TRUE, heights = c(0.48, 0.52), margin = 0.04) |>
-        layout(barmode = "overlay", legend = list(orientation = "h", x = 0, y = 1.01, yanchor = "bottom"), margin = list(l = 50, r = 8, t = 8, b = 40),
-               shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = split, x1 = split, y0 = 0, y1 = 1,
-                                  line = list(color = "#888888", width = 1, dash = "dot")))) |>
+      comb_join(p1, p2 |> layout(yaxis = list(title = "Solar (Wh per day)", range = c(0, top))), today)
+    }
+    fcsoc_plot <- function(key) {
+      end <- max(d$power$hour_utc)
+      g <- plot_ly()
+      for (s in picked(key)) {
+        col <- stn_cols[[s]]; rgb <- grDevices::col2rgb(col)
+        a <- hourly |> filter(station == s, hour_utc >= end - 14 * 86400)
+        f <- bind_rows(fc$anchor |> filter(station == s) |> transmute(time, p10 = soc_p10, p50 = soc_p50, p90 = soc_p90),
+                       fc$daily |> filter(station == s) |> transmute(time = as.POSIXct(day + 1), p10 = soc_p10, p50 = soc_p50, p90 = soc_p90))
+        g <- g |>
+          add_ribbons(x = f$time, ymin = f$p10, ymax = f$p90, fillcolor = sprintf("rgba(%d,%d,%d,0.18)", rgb[1], rgb[2], rgb[3]),
+                      line = list(width = 0), legendgroup = s, showlegend = FALSE, hoverinfo = "skip") |>
+          add_trace(type = "scatter", mode = "lines", x = a$hour_utc, y = a$soc_est_pct_end, name = s, legendgroup = s,
+                    line = list(color = col, width = 2), hoverinfo = "text",
+                    hovertext = sprintf("%s %s UTC: %.0f%% (estimate)", s, format(a$hour_utc, "%d %b %H:%M"), a$soc_est_pct_end)) |>
+          add_trace(type = "scatter", mode = "lines", x = f$time, y = f$p50, name = s, legendgroup = s, showlegend = FALSE,
+                    line = list(color = col, width = 2, dash = "dash"), hoverinfo = "text",
+                    hovertext = sprintf("%s end of %s: forecast %.0f%% (%.0f to %.0f)", s, format(f$time - 3600, "%d %b"), f$p50, f$p10, f$p90))
+      }
+      g |> layout(yaxis = list(title = "Charge (%)", range = c(0, 105)), showlegend = TRUE, legend = top_legend,
+                  margin = list(l = 50, r = 8, t = 8, b = 40),
+                  shapes = lapply(c(30, 20), function(v) list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = v, y1 = v,
+                                                              line = list(color = "#888888", width = 1, dash = "dot")))) |>
         config(displayModeBar = FALSE)
+    }
+    for (k in tab_keys) local({
+      key <- k
+      output[[key_id("comb", key)]] <- renderPlotly({ input$comb_reset; if (key == "All together") comb_all() else comb_one(key) })
+      output[[key_id("fcsoc", key)]] <- renderPlotly({ input$fcsoc_reset; fcsoc_plot(key) })
     })
     output$fc_tbl <- renderDT({
       cs <- fc$calibration; sm <- fc$summary
@@ -248,9 +328,15 @@ server <- function(input, output, session) {
                 caption = paste("Generated", fc$generated_utc, "- the next 14 days from tomorrow (UTC)."))
     })
   }
-  output$temp <- renderPlotly(ggplotly(ggplot(d$power, aes(hour_utc, temp_c_mean, colour = station)) + geom_line() +
-    geom_hline(yintercept = 2, linetype = 2, colour = "grey40") + scale_colour_manual(values = stn_cols) +
-    labs(x = NULL, y = "C", colour = NULL) + theme_minimal()))
+  output$temp <- renderPlotly({
+    input$temp_reset
+    ggplotly(ggplot(d$power, aes(hour_utc, temp_c_mean, colour = station)) + geom_line() +
+      geom_hline(yintercept = 2, linetype = 2, colour = "grey40") + scale_colour_manual(values = stn_cols) +
+      labs(x = NULL, y = "C", colour = NULL) + theme_minimal())
+  })
+  observeEvent(input$map_reset, {
+    leafletProxy("map") |> fitBounds(min(d$stations$lon) - .01, min(d$stations$lat) - .01, max(d$stations$lon) + .01, max(d$stations$lat) + .01)
+  })
   ev_sel <- reactive({
     e <- d$events |> filter(as.Date(start_utc) >= input$days[1], as.Date(start_utc) <= input$days[2])
     if (input$fish_sel != "all") e <- e |> filter(tag == as.integer(input$fish_sel))
@@ -304,6 +390,7 @@ server <- function(input, output, session) {
   output$status_tbl <- renderDT(datatable(d$status |> transmute(Station = station, `Reported (UTC)` = reported_utc, `Last power line` = last_power_line),
                                           rownames = FALSE, options = list(dom = "t", scrollX = TRUE)))
   output$pulses <- renderPlotly({
+    input$pulses_reset
     s <- d$sysh |> mutate(day = as.Date(hour_utc)) |> group_by(station, day) |> summarise(pulses = sum(pulses, na.rm = TRUE), .groups = "drop")
     ggplotly(ggplot(s, aes(day, pulses, colour = station)) + geom_line() + scale_y_log10() + scale_colour_manual(values = stn_cols) +
       labs(x = NULL, y = "pulses (log)", colour = NULL) + theme_minimal())
