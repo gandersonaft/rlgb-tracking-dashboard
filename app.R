@@ -92,9 +92,36 @@ hourly <- d$power |> group_by(station) |>
   ungroup()
 day_tot <- d$power |> mutate(day = as.Date(hour_utc)) |> group_by(station, day) |>
   summarise(wh = sum(pv_w_mean * minutes / 60, na.rm = TRUE), hours = sum(minutes > 0, na.rm = TRUE),
-            peak = suppressWarnings(max(pv_w_max, na.rm = TRUE)), .groups = "drop") |>
+            peak = suppressWarnings(max(pv_w_max, na.rm = TRUE)),
+            soc = dplyr::last(soc_est_pct_end[is.finite(soc_est_pct_end)], default = NA_real_), .groups = "drop") |>
   mutate(wh = ifelse(hours > 0, wh, NA), peak = ifelse(is.finite(peak), peak, NA)) |>
   group_by(station) |> complete(day = seq(min(day), max(day), by = "day")) |> ungroup()
+
+# fish calendar, journey and day/night cards
+swatch <- function(col, label) span(class = "me-3 small", span(style = paste0("display:inline-block;width:11px;height:11px;margin-right:4px;background:", col)), label)
+cal_ui <- card(
+  card_header("Fish calendar: where each fish was heard, day by day"),
+  radioButtons("cal_span", NULL, c("Last 30 days", "Full range"), selected = "Last 30 days", inline = TRUE),
+  reset_btn("cal_reset"),
+  div(lapply(names(stn_cols), function(n) swatch(stn_cols[[n]], n)), swatch("#e8a39a", "station not recording")),
+  plotlyOutput("cal", height = 640),
+  p(class = "text-muted small", "Each row is a fish and each square a day. The colour is the receiver that heard it most that day; darker means more signals.",
+    "The three rows at the top show whether each station was recording, so you can tell \"no fish\" from \"station down\". Tap a square for details."))
+journey_ui <- card(
+  card_header("Fish journey: distance up the river over time"),
+  selectInput("journey_fish", NULL, c("All fish together" = "all", setNames(as.character(fish$tag), fish$fish))),
+  reset_btn("journey_reset"),
+  div(lapply(names(stn_cols), function(n) swatch(stn_cols[[n]], n)), swatch("#111111", "release")),
+  plotlyOutput("journey", height = 460),
+  p(class = "text-muted small", "Kilometres up the main river, measured along an approximate river line. A station hears fish within roughly 100 m to a few hundred metres,",
+    "and a mobile point is where the receiver was, so positions are approximate. Lines join one record to the next; they do not show the route or timing in between."))
+daynight_ui <- card(
+  card_header("Day or night: when each fish was in range of a station"),
+  reset_btn("dn_reset"),
+  plotlyOutput("daynight", height = 560),
+  p(class = "text-muted small", "Share of the hours in which a station heard each fish that were in darkness. The dashed line is how much of this period is dark:",
+    "a dark bar ending near the line means no preference, well short of it means heard more by day, well past it more at night.",
+    "This is when a fish was within range, not how active it was, and fish with only a few hours (number beside the name) tell little. Mobile surveys are left out."))
 
 hist_ui <- card(
   card_header("Measured: battery charge, solar energy per day and peak panel power"),
@@ -128,13 +155,14 @@ ui <- page_navbar(
       value_box("Never heard", sum(fish$status == "Never heard"), theme = "secondary"),
       value_box("Latest decoded day (UTC)", d$last_day)),
     card(card_header("Every fish"), DTOutput("fish_tbl")),
+    cal_ui,
+    journey_ui,
+    daynight_ui,
     card(card_header("Detections by time"), reset_btn("timeline_reset"), plotlyOutput("timeline", height = 420))),
   nav_panel("Stations",
     alert_ui,
-    layout_columns(fill = FALSE, !!!lapply(seq_len(nrow(latest)), function(i)
-      value_box(latest$station[i], sprintf("%.0f%%", latest$soc_est_pct_end[i]), 
-                sprintf("%.2f V, %.1f C at %s", latest$batt_v_mean[i], latest$temp_c_mean[i], format(latest$hour_utc[i], "%d %b %H:%M")),
-                theme = "primary"))),
+    h5("Are the stations OK?"),
+    uiOutput("now_panel"),
     hist_ui,
     comb_ui,
     fc_words_ui,
@@ -154,12 +182,167 @@ ui <- page_navbar(
       leafletOutput("map", height = 560),
       card(card_header("Detections in the selected dates"), DTOutput("map_tbl")))),
   nav_panel("Data",
+    card(card_header("Download"),
+         p(class = "text-muted small", "Spreadsheet files (CSV) of what this dashboard shows. Times are UTC."),
+         div(class = "d-flex flex-wrap gap-2",
+             downloadButton("dl_fish", "Fish summary", class = "btn-sm btn-outline-primary"),
+             downloadButton("dl_events", "All detections", class = "btn-sm btn-outline-primary"),
+             downloadButton("dl_days", "Station days: solar and charge", class = "btn-sm btn-outline-primary"))),
     card(card_header("Station reports"), DTOutput("status_tbl")),
     card(card_header("Receiver activity: pulses per day"), reset_btn("pulses_reset"), plotlyOutput("pulses", height = 300)),
     p(class = "text-muted small", paste("Built", d$built_utc, "from the station decoder packages in the private repo. Only decoder-confirmed events",
       "after each fish's release are shown; mobile receiver events need 3 or more confirmed bursts; mobile records from before 18 Nov come from the release log. Bench beacons (T21-T23) are excluded."))))
 
 server <- function(input, output, session) {
+  # ---- are the stations OK now
+  output$now_panel <- renderUI({
+    now <- Sys.time()
+    badge <- function(label, v) span(class = paste0("badge text-bg-", v[2]), paste0(label, ": ", v[1]))
+    layout_column_wrap(width = "260px", fill = FALSE, !!!lapply(stns, function(s) {
+      l <- latest |> filter(station == s)
+      reported <- as.POSIXct(d$status$reported_utc[d$status$station == s][1], format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+      age <- as.numeric(difftime(now, reported, units = "hours"))   # reports are due about 08, 12, 16 and 20 UTC
+      day <- as.Date(l$hour_utc)
+      wh <- day_tot$wh[day_tot$station == s & day_tot$day == day]
+      f <- if (fc_ok) fc_st[fc_st$station == s, ] else NULL
+      bad <- c(if (isTRUE(age > 30) || is.na(age)) "no report for over a day",
+               if (isTRUE(l$soc_est_pct_end < 30)) "charge under 30%",
+               if (any(grepl("nearly empty", alerts$text[alerts$station == s]))) "battery nearly empty")
+      warn <- c(if (isTRUE(age > 14 && age <= 30)) "a report is overdue",
+                if (isTRUE(l$soc_est_pct_end >= 30 && l$soc_est_pct_end < 50)) "charge under 50%",
+                if (any(grepl("low for a charge", alerts$text[alerts$station == s]))) "voltage low for the estimate")
+      v <- if (length(bad)) c("Act", "danger") else if (length(warn)) c("Watch", "warning") else c("OK", "success")
+      card(card_header(div(class = "d-flex flex-wrap gap-2 align-items-center", strong(s), badge("Now", v),
+                           if (!is.null(f) && nrow(f)) badge("14 days", verdict(f$min_soc_14d_p10)))),
+           div(class = "fs-3", sprintf("%.0f%%", l$soc_est_pct_end), span(class = "fs-6 text-muted", " charge")),
+           p(sprintf("%.2f V, %.1f C at %s UTC.", l$batt_v_mean, l$temp_c_mean, format(l$hour_utc, "%d %b %H:%M")), br(),
+             if (length(wh) && is.finite(wh)) sprintf("Solar on %s%s: %.0f Wh", format(day, "%d %b"), if (day == as.Date(now, tz = "UTC")) " so far" else "", wh[1]) else "No solar figure for the latest day",
+             if (!is.null(f) && nrow(f)) sprintf(" (uses about %.0f a day).", f$use_wh) else ".", br(),
+             if (!is.null(f) && nrow(f)) tagList(sprintf("Would last about %.0f days with no sun.", f$days_no_sun), br()),
+             if (is.na(age)) "No report time." else sprintf("Last report %s UTC (%.0f h ago).", format(reported, "%d %b %H:%M", tz = "UTC"), age),
+             if (length(c(bad, warn))) tagList(br(), strong(paste0("Why: ", paste(c(bad, warn), collapse = ", "), ".")))))
+    }))
+  })
+
+  # ---- fish calendar
+  light <- function(col, f) grDevices::rgb(t(255 - (255 - grDevices::col2rgb(col)) * f), maxColorValue = 255)
+  output$cal <- renderPlotly({
+    input$cal_reset; span_sel <- req(input$cal_span)
+    end <- as.Date(max(c(d$power$hour_utc, d$events$start_utc)))
+    start <- if (span_sel == "Full range") as.Date(min(d$events$start_utc)) else end - 29
+    days <- seq(start, end, by = "day")
+    ev <- d$events |> mutate(day = as.Date(start_utc)) |> filter(day >= start) |>
+      group_by(tag, day, station) |> summarise(b = sum(bursts_decoded), .groups = "drop") |>
+      group_by(tag, day) |> summarise(main = station[which.max(b)], total = sum(b),
+                                      txt = paste(sprintf("%s: %d signals", station, as.integer(b)), collapse = "<br>"), .groups = "drop")
+    tags <- sort(fish$tag)
+    ylab <- c(sprintf("T%02d", rev(tags)), paste("on", rev(stns)))   # bottom to top
+    z <- matrix(5.5, length(ylab), length(days), dimnames = list(ylab, NULL))   # 5.5 = empty square
+    tx <- matrix("", length(ylab), length(days), dimnames = list(ylab, NULL))
+    for (t in tags) tx[sprintf("T%02d", t), ] <- sprintf("T%02d %s: not heard", t, format(days, "%d %b"))
+    kind <- match(ev$main, names(stn_cols)) - 1
+    for (i in seq_len(nrow(ev))) {
+      r <- sprintf("T%02d", ev$tag[i]); k <- match(ev$day[i], days)
+      z[r, k] <- kind[i] + 0.05 + 0.9 * min(1, log10(1 + ev$total[i]) / log10(201))
+      tx[r, k] <- sprintf("%s %s<br>%s", r, format(ev$day[i], "%d %b"), ev$txt[i])
+    }
+    for (s in stns) {
+      x <- d$rec[d$rec$station == s, ]; r <- paste("on", s)
+      h <- x$hours[match(days, x$day)]; h[is.na(h) & nrow(x) > 0 & days >= min(x$day)] <- 0
+      z[r, ] <- ifelse(is.na(h), 5.5, ifelse(h == 0, 4.6, match(s, names(stn_cols)) - 1 + 0.05 + 0.9 * pmin(h, 24) / 24))
+      tx[r, ] <- sprintf("%s %s: %s", s, format(days, "%d %b"),
+                         ifelse(is.na(h), "not yet set up", ifelse(h == 0, "not recording", sprintf("recording %d h", as.integer(h)))))
+    }
+    cols <- c(unname(stn_cols), "#c0392b")
+    scale <- c(unlist(lapply(0:4, function(i) list(list(i / 6, light(cols[i + 1], 0.35)), list((i + 1) / 6 - 1e-6, cols[i + 1]))), recursive = FALSE),
+               list(list(5 / 6, "#eef0f2"), list(1, "#eef0f2")))
+    plot_ly(x = days, y = ylab, z = z, type = "heatmap", colorscale = scale, zmin = 0, zmax = 6, showscale = FALSE,
+            xgap = 1, ygap = 2, text = tx, hoverinfo = "text") |>
+      layout(yaxis = list(type = "category", categoryorder = "array", categoryarray = ylab, tickfont = list(size = 10), title = ""),
+             xaxis = list(title = ""), margin = list(l = 58, r = 4, t = 4, b = 30)) |>
+      config(displayModeBar = FALSE)
+  })
+
+  # ---- fish journey
+  output$journey <- renderPlotly({
+    input$journey_reset; sel <- req(input$journey_fish)
+    e <- d$events |> filter(!is.na(km)) |> mutate(fish = sprintf("T%02d", tag))
+    r <- d$rel |> filter(!is.na(release_km), !is.na(release_dt)) |> mutate(fish = sprintf("T%02d", tag))
+    if (sel != "all") { e <- e |> filter(tag == as.integer(sel)); r <- r |> filter(tag == as.integer(sel)) }
+    path <- bind_rows(r |> transmute(tag, t = release_dt, km = release_km), e |> transmute(tag, t = start_utc, km)) |> arrange(tag, t)
+    path <- bind_rows(lapply(split(path, path$tag), function(x) bind_rows(x, tibble(tag = x$tag[1], t = x$t[nrow(x)], km = NA_real_))))
+    g <- plot_ly()
+    if (nrow(path)) g <- g |> add_trace(type = "scatter", mode = "lines", x = path$t, y = path$km, hoverinfo = "skip", showlegend = FALSE,
+                                        line = list(color = if (sel == "all") "rgba(120,120,120,0.35)" else "#555555", width = if (sel == "all") 1 else 1.5))
+    for (s in names(stn_cols)) {
+      x <- e |> filter(station == s)
+      if (!nrow(x)) next
+      g <- g |> add_trace(type = "scatter", mode = "markers", x = x$start_utc, y = x$km, name = s, showlegend = FALSE,
+                          marker = list(color = stn_cols[[s]], size = if (sel == "all") 7 else 10, line = list(color = "#ffffff", width = 1)),
+                          hoverinfo = "text", hovertext = sprintf("%s %s<br>%s UTC, %d signals<br>km %.1f", x$fish, s, format(x$start_utc, "%d %b %H:%M"),
+                                                                  as.integer(x$bursts_decoded), x$km))
+    }
+    if (nrow(r)) g <- g |> add_trace(type = "scatter", mode = "markers", x = r$release_dt, y = r$release_km, name = "release", showlegend = FALSE,
+                                     marker = list(color = "#111111", size = 9, symbol = "diamond"), hoverinfo = "text",
+                                     hovertext = sprintf("%s released %s<br>%s", r$fish, format(r$release_dt, "%d %b"), r$release_reach))
+    st <- d$stations |> filter(!is.na(km))
+    g |> layout(yaxis = list(title = "km up the river", range = c(0, max(c(st$km, e$km, r$release_km), na.rm = TRUE) + 0.7)),
+                xaxis = list(title = "", range = list(min(d$rel$release_dt, na.rm = TRUE) - 86400, max(d$power$hour_utc) + 86400)),
+                margin = list(l = 45, r = 6, t = 6, b = 30),
+                shapes = lapply(seq_len(nrow(st)), function(i) list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = st$km[i], y1 = st$km[i],
+                                                                    line = list(color = stn_cols[[st$station[i]]], width = 1, dash = "dash"))),
+                annotations = lapply(seq_len(nrow(st)), function(i) list(xref = "paper", x = 0, xanchor = "left", y = st$km[i], yanchor = "bottom",
+                                                                         text = st$station[i], showarrow = FALSE, font = list(size = 10, color = "#666666")))) |>
+      config(displayModeBar = FALSE)
+  })
+
+  # ---- day or night
+  # sun above the horizon at the river (NOAA's short solar position formula)
+  sun_up <- function(t, lat = 56.03, lon = -5.2) {
+    n <- as.numeric(t) / 86400 + 2440587.5 - 2451545
+    mean_l <- (280.460 + 0.9856474 * n) %% 360; g <- ((357.528 + 0.9856003 * n) %% 360) * pi / 180
+    lam <- (mean_l + 1.915 * sin(g) + 0.020 * sin(2 * g)) * pi / 180; eps <- (23.439 - 0.0000004 * n) * pi / 180
+    dec <- asin(sin(eps) * sin(lam)); ra <- atan2(cos(eps) * sin(lam), cos(lam))
+    ha <- (((18.697374558 + 24.06570982441908 * n) %% 24) * 15 + lon) * pi / 180 - ra
+    asin(sin(lat * pi / 180) * sin(dec) + cos(lat * pi / 180) * cos(dec) * cos(ha)) * 180 / pi > -0.833
+  }
+  output$daynight <- renderPlotly({
+    input$dn_reset
+    ev <- d$events |> filter(station != "Mobile") |>
+      transmute(tag, a = floor(as.numeric(start_utc) / 3600), b = pmax(a, floor(as.numeric(coalesce(end_utc, start_utc)) / 3600)))
+    req(nrow(ev) > 0)
+    hh <- tibble(tag = rep(ev$tag, ev$b - ev$a + 1), hr = unlist(Map(seq, ev$a, ev$b))) |> distinct() |>
+      mutate(dark = !sun_up(hr * 3600 + 1800))
+    x <- hh |> group_by(tag) |> summarise(n = n(), dark = 100 * mean(dark), .groups = "drop") |> arrange(desc(tag)) |>
+      mutate(lab = sprintf("T%02d (%d h)", tag, n))
+    night <- 100 * mean(!sun_up(seq(as.numeric(min(d$events$start_utc)), as.numeric(max(d$power$hour_utc)), by = 900)))
+    plot_ly() |>
+      add_bars(x = x$dark, y = x$lab, orientation = "h", name = "In darkness", marker = list(color = "#34495e"), hoverinfo = "text",
+               hovertext = sprintf("%s: %.0f%% of %d hours in darkness", sprintf("T%02d", x$tag), x$dark, x$n)) |>
+      add_bars(x = 100 - x$dark, y = x$lab, orientation = "h", name = "In daylight", marker = list(color = "#f2b134"), hoverinfo = "text",
+               hovertext = sprintf("%s: %.0f%% of %d hours in daylight", sprintf("T%02d", x$tag), 100 - x$dark, x$n)) |>
+      layout(barmode = "stack", legend = list(orientation = "h", x = 0, y = 1.01, yanchor = "bottom", traceorder = "normal"),
+             xaxis = list(title = "% of hours heard", range = c(0, 100)),
+             yaxis = list(title = "", type = "category", categoryorder = "array", categoryarray = x$lab, tickfont = list(size = 10)),
+             margin = list(l = 72, r = 8, t = 8, b = 40),
+             shapes = list(list(type = "line", x0 = night, x1 = night, yref = "paper", y0 = 0, y1 = 1,
+                                line = list(color = "#c0392b", width = 2, dash = "dash")))) |>
+      config(displayModeBar = FALSE)
+  })
+
+  # ---- downloads (the same data the dashboard shows)
+  csv <- function(name, data) downloadHandler(filename = function() paste0(name, "_", d$last_day, ".csv"),
+                                              content = function(file) write.csv(data(), file, row.names = FALSE, na = ""))
+  stamp <- function(t) format(t, "%Y-%m-%d %H:%M:%S", tz = "UTC")
+  output$dl_fish <- csv("rlgb_fish", function() fish |> transmute(
+    fish, released = release_date_utc, reach = release_reach, status = as.character(status), first_heard = stamp(first_seen),
+    last_heard = stamp(last_seen), receivers = stations, events, signals = bursts, best_db = round(best_db, 1)))
+  output$dl_events <- csv("rlgb_detections", function() d$events |> arrange(start_utc) |> transmute(
+    fish = sprintf("T%02d", tag), receiver = station, start_utc = stamp(start_utc), end_utc = stamp(end_utc), signals = bursts_decoded,
+    best_db = sig_max_db, river_km = round(km, 2), mobile_receiver_lat = lat, mobile_receiver_lon = lon))
+  output$dl_days <- csv("rlgb_station_days", function() day_tot |> filter(hours > 0) |> transmute(
+    station, day, hours_of_power_data = hours, solar_wh = round(wh, 1), peak_panel_w = peak, charge_pct_end_of_day = soc))
+
   output$fish_tbl <- renderDT({
     t <- fish |> transmute(Fish = fish, Released = release_date_utc, Reach = release_reach, Status = status,
                            `First heard` = format(first_seen, "%d %b %H:%M"), `Last heard` = format(last_seen, "%d %b %H:%M"),
