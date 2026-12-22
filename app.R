@@ -1,4 +1,4 @@
-# RLGB radio tracking dashboard. Data come from data/rlgb.rds, rebuilt once a day by build_data.R after the 12:15 UTC decode.
+# RLGB radio tracking dashboard. Data come from data/rlgb.rds, rebuilt by build_data.R each time a station reports.
 library(shiny); library(bslib); library(dplyr); library(ggplot2); library(plotly); library(DT); library(tidyr); library(leaflet)
 
 d <- readRDS("data/rlgb.rds")
@@ -46,17 +46,51 @@ alert_ui <- if (nrow(alerts) == 0) div(class = "alert alert-success", "No statio
 fc <- d$forecast
 fc_ok <- is.list(fc) && is.data.frame(fc$daily) && nrow(fc$daily) > 0 && is.data.frame(fc$summary) && is.data.frame(fc$calibration)
 fc_na <- card(card_header("Battery charge and solar forecast"),
-              p(class = "text-muted", "The 14-day weather forecast is not available for this update; it returns with the next daily build."))
+              p(class = "text-muted", "The 14-day weather forecast is not available for this update; it returns with the next update."))
 fc_note <- paste("Forecast from Open-Meteo (tilted irradiance and the ECMWF 51-member ensemble), calibrated on each station's own power log.",
                  "Bands show weather uncertainty only, not the uncertainty in each station's starting charge, which is an estimate (it counts charge in and",
                  "out and can drift until the battery reaches float). Charging stops below 2 C at all three stations (resuming at 4 C). The Days left with no sun figure is how long the battery would last from its starting charge with no solar at all, down to a 10% reserve, at the recent load.")
+# Plain-English forecast: one card per station. The label comes from the lowest charge in the next 14 days in a poor-weather case.
+chg_eff <- 0.92   # charge efficiency assumed by solar_forecast.R
+verdict <- function(low) if (low < 20) c("Act", "danger") else if (low < 40) c("Watch", "warning") else c("OK", "success")
+fc_st <- if (fc_ok) fc$calibration |> left_join(fc$summary, by = "station") |> mutate(use_wh = load_w * 24 / chg_eff) else NULL
+fc_card <- function(r) {
+  v <- verdict(r$min_soc_14d_p10); change <- r$soc_7d_p50 - r$soc_start_pct
+  trend <- if (change < -5) "Running down this week." else if (change > 5) "Recovering this week." else "Holding steady this week."
+  card(card_header(div(class = "d-flex gap-2 align-items-center", strong(r$station), span(class = paste0("badge text-bg-", v[2]), v[1]))),
+       p(strong(trend), sprintf("Now about %.0f%%. In 7 days about %.0f%% (likely %.0f to %.0f%%). In 14 days about %.0f%% (%.0f to %.0f%%).",
+                                r$soc_start_pct, r$soc_7d_p50, r$soc_7d_p10, r$soc_7d_p90, r$soc_14d_p50, r$soc_14d_p10, r$soc_14d_p90)),
+       p(sprintf("Lowest in 14 days if the weather is poor: %.0f%%.", r$min_soc_14d_p10), br(),
+         sprintf("With no sun at all it would last about %.0f days.", r$days_no_sun), br(),
+         sprintf("It uses about %.0f Wh a day.", r$use_wh),
+         if (r$cold_days_det > 0) tagList(br(), sprintf("Frost may stop charging on %d day(s).", as.integer(r$cold_days_det))),
+         if (r$snow_days_det > 0) tagList(br(), sprintf("Snow is forecast on %d day(s).", as.integer(r$snow_days_det))),
+         if (!is.na(r$soc_flag) && nzchar(r$soc_flag)) tagList(br(), paste("Note:", r$soc_flag))))
+}
+fc_words_ui <- if (fc_ok) tagList(
+  h5("Forecast summary"),
+  layout_column_wrap(width = "260px", fill = FALSE, !!!lapply(seq_len(nrow(fc_st)), function(i) fc_card(fc_st[i, ]))),
+  accordion(open = FALSE,
+    accordion_panel("What do these terms mean?",
+      tags$dl(tags$dt("Charge estimate"), tags$dd("Worked out by counting current into and out of the battery. It can drift, and is reset after a full charge."),
+              tags$dt("Likely range"), tags$dd("An 8 in 10 chance of landing inside it, from 51 slightly different weather forecasts. It does not include any error in the starting estimate."),
+              tags$dt("Lowest in 14 days if the weather is poor"), tags$dd("The worst point in a poor-weather case (1 chance in 10 of being worse)."),
+              tags$dt("With no sun at all"), tags$dd("How long the battery would last with no charging, down to 10%, at the recent rate of use."),
+              tags$dt("OK, Watch, Act"), tags$dd("From the lowest poor-weather point: OK is 40% or more, Watch is 20 to 40%, Act is under 20%."))),
+    accordion_panel("Full forecast figures", DTOutput("fc_tbl")))) else NULL
+comb_ui <- if (fc_ok) card(
+  card_header("Solar energy per day and battery charge: last 14 days and next 14"),
+  radioButtons("comb_stn", NULL, fc_st$station, selected = fc_st$station[which.min(fc_st$min_soc_14d_p10)], inline = TRUE),
+  plotlyOutput("comb", height = 520),
+  p(strong("How to read it."), "The two halves share the same days, so read straight down.",
+    "Orange bars are the energy the panel put in each day, in watt-hours (Wh). The dashed red line is what the station uses in a day:",
+    "a bar above it means the battery gains that day, a bar below it means the battery loses.",
+    "Paler bars are forecast, and the thin line on each shows the likely range of weather (8 in 10).",
+    "The blue line is the charge estimate, dashed once it is a forecast, with the same range shaded.",
+    "A blue triangle marks a day when frost is expected to stop charging.",
+    "A thin line with no bar means at least half the weather runs have no charge at all that day, because of frost.")) else NULL
 fc_soc_ui <- if (fc_ok) card(card_header("Battery charge: last 14 days and 14-day forecast (%)"), plotlyOutput("fc_soc", height = 340),
                              p(class = "text-muted small", fc_note)) else fc_na
-fc_pv_ui <- if (fc_ok) card(card_header("Forecast solar energy per day (Wh): median, 10 to 90% range, and the single best forecast (diamond)"),
-                            plotlyOutput("fc_pv", height = 420),
-                            p(class = "text-muted small", "Triangle: the cold cut-off costs charging that day (more than 15 Wh). Star: snow on the ground (over 1 cm).")) else NULL
-fc_tbl_ui <- if (fc_ok) card(card_header("Forecast summary"), DTOutput("fc_tbl")) else NULL
-
 ui <- page_navbar(
   title = "RLGB radio tracking", theme = bs_theme(version = 5, preset = "flatly"),
   fillable = FALSE,   # let each tab scroll at its natural height instead of squeezing every card onto one screen
@@ -75,12 +109,12 @@ ui <- page_navbar(
       value_box(latest$station[i], sprintf("%.0f%%", latest$soc_est_pct_end[i]), 
                 sprintf("%.2f V, %.1f C at %s", latest$batt_v_mean[i], latest$temp_c_mean[i], format(latest$hour_utc[i], "%d %b %H:%M")),
                 theme = "primary"))),
-    card(card_header("Battery charge estimate (%)"), plotlyOutput("soc", height = 300)),
+    comb_ui,
+    fc_words_ui,
     fc_soc_ui,
-    card(card_header("Solar energy per day (Wh) and peak panel power (W)"), plotlyOutput("solar", height = 300)),
-    fc_pv_ui,
-    fc_tbl_ui,
-    card(card_header("Battery temperature (C); the charger appears to stop below 5 C"), plotlyOutput("temp", height = 300))),
+    card(card_header("Battery charge estimate, whole study (%)"), plotlyOutput("soc", height = 300)),
+    card(card_header("Solar energy per day (Wh) and peak panel power (W), whole study"), plotlyOutput("solar", height = 300)),
+    card(card_header("Battery temperature (C); charging stops below 2 C (dashed line)"), plotlyOutput("temp", height = 300))),
   nav_panel("Map",
     layout_sidebar(
       sidebar = sidebar(width = 300,
@@ -95,7 +129,7 @@ ui <- page_navbar(
   nav_panel("Data",
     card(card_header("Station reports"), DTOutput("status_tbl")),
     card(card_header("Receiver activity: pulses per day"), plotlyOutput("pulses", height = 300)),
-    p(class = "text-muted small", paste("Built", d$built_utc, "from the nightly decoder packages in the private repo. Only decoder-confirmed events",
+    p(class = "text-muted small", paste("Built", d$built_utc, "from the station decoder packages in the private repo. Only decoder-confirmed events",
       "after each fish's release are shown; mobile receiver events need 3 or more confirmed bursts; mobile records from before 18 Nov come from the release log. Bench beacons (T21-T23) are excluded."))))
 
 server <- function(input, output, session) {
@@ -151,22 +185,50 @@ server <- function(input, output, session) {
       }
       g
     })
-    output$fc_pv <- renderPlotly({
-      f <- fc$daily |> mutate(cold = cold_lost_wh_det > 15, snow = snow_cm_max > 1,
-                              tip = sprintf("%s %s<br>%.0f Wh (10 to 90%%: %.0f to %.0f)<br>best forecast %.0f Wh%s%s", station, format(day, "%a %d %b"),
-                                            pv_wh_p50, pv_wh_p10, pv_wh_p90, pv_wh_det,
-                                            ifelse(cold, sprintf("<br>cold cut-off loses %.0f Wh", cold_lost_wh_det), ""),
-                                            ifelse(snow, sprintf("<br>snow %.0f cm", snow_cm_max), "")))
-      yb <- -0.05 * max(f$pv_wh_p90, 1)
-      p <- ggplot(f, aes(day)) +
-        geom_col(aes(y = pv_wh_p50, fill = station, text = tip), width = .7) +
-        geom_linerange(aes(ymin = pv_wh_p10, ymax = pv_wh_p90), colour = "grey35") +
-        geom_point(aes(y = pv_wh_det, text = tip), shape = 18, size = 2.5, colour = "grey15") +
-        geom_point(data = filter(f, cold), aes(y = yb, text = tip), shape = 17, colour = "#2c7fb8", size = 2) +
-        geom_point(data = filter(f, snow), aes(y = 2 * yb, text = tip), shape = 8, colour = "#2c7fb8", size = 2) +
-        facet_wrap(~station, ncol = 1) + scale_fill_manual(values = stn_cols, guide = "none") +
-        labs(x = NULL, y = "Wh per day") + theme_minimal()
-      ggplotly(p, tooltip = "text")
+    output$comb <- renderPlotly({
+      st <- req(input$comb_stn); today <- as.Date(built)
+      seen <- d$power |> filter(station == st, as.Date(hour_utc) >= today - 13) |> arrange(hour_utc) |> group_by(day = as.Date(hour_utc)) |>
+        summarise(wh = sum(pv_w_mean * minutes / 60, na.rm = TRUE), hours = sum(minutes > 0, na.rm = TRUE),
+                  soc = dplyr::last(soc_est_pct_end[is.finite(soc_est_pct_end)], default = NA_real_), .groups = "drop")
+      ob <- tibble(day = seq(today - 13, today, by = "day")) |> left_join(seen, by = "day") |>
+        mutate(wh = ifelse(coalesce(hours, 0) > 0, wh, NA))
+      f <- fc$daily |> filter(station == st, day > today) |> arrange(day)
+      use <- fc_st$use_wh[fc_st$station == st]
+      from <- ob |> filter(is.finite(soc)) |> slice_tail(n = 1)   # the forecast lines start at the last reading
+      fx <- c(from$day, f$day)
+      lab <- function(x) format(x, "%a %d %b")
+      p1 <- plot_ly() |>
+        add_ribbons(x = fx, ymin = c(from$soc, f$soc_p10), ymax = c(from$soc, f$soc_p90), fillcolor = "rgba(42,120,214,0.18)",
+                    line = list(width = 0), showlegend = FALSE, hoverinfo = "skip") |>
+        add_trace(type = "scatter", mode = "lines", x = ob$day, y = ob$soc, name = "Charge", line = list(color = "#2a78d6", width = 3),
+                  hoverinfo = "text", hovertext = sprintf("%s: charge %.0f%%", lab(ob$day), ob$soc)) |>
+        add_trace(type = "scatter", mode = "lines", x = fx, y = c(from$soc, f$soc_p50), name = "Charge forecast",
+                  line = list(color = "#2a78d6", width = 3, dash = "dash"), hoverinfo = "text",
+                  hovertext = c(sprintf("%s: charge %.0f%%", lab(from$day), from$soc),
+                                sprintf("%s: about %.0f%% (%.0f to %.0f)", lab(f$day), f$soc_p50, f$soc_p10, f$soc_p90))) |>
+        layout(yaxis = list(title = "Charge (%)", range = c(0, 105)))
+      top <- 1.08 * max(c(use * 1.3, ob$wh, f$pv_wh_p90), na.rm = TRUE)
+      cold <- f |> filter(cold_lost_wh_det > 15)
+      p2 <- plot_ly() |>
+        add_bars(x = ob$day, y = ob$wh, name = "Solar in", marker = list(color = "#d08a00"), hoverinfo = "text",
+                 hovertext = sprintf("%s%s: %.0f Wh in, station uses about %.0f", lab(ob$day), ifelse(ob$day == today, " (so far)", ""), ob$wh, use)) |>
+        add_bars(x = f$day, y = f$pv_wh_p50, name = "Solar forecast", marker = list(color = "rgba(208,138,0,0.45)"),
+                 error_y = list(type = "data", symmetric = FALSE, array = pmax(f$pv_wh_p90 - f$pv_wh_p50, 0),
+                                arrayminus = pmax(f$pv_wh_p50 - f$pv_wh_p10, 0), color = "#666666", thickness = 1, width = 0),
+                 hoverinfo = "text", hovertext = sprintf("%s: about %.0f Wh (%.0f to %.0f), station uses about %.0f",
+                                                         lab(f$day), f$pv_wh_p50, f$pv_wh_p10, f$pv_wh_p90, use)) |>
+        add_trace(type = "scatter", mode = "lines", x = c(today - 13, max(f$day)), y = c(use, use), name = "Used per day",
+                  line = list(color = "#c0392b", width = 2, dash = "dash"), hoverinfo = "skip")
+      if (nrow(cold)) p2 <- p2 |> add_trace(type = "scatter", mode = "markers", x = cold$day, y = rep(top * 0.97, nrow(cold)),
+                                            name = "Frost", marker = list(symbol = "triangle-up", color = "#2c7fb8", size = 9), hoverinfo = "text",
+                                            hovertext = sprintf("%s: frost may stop charging", lab(cold$day)))
+      p2 <- p2 |> layout(yaxis = list(title = "Solar (Wh per day)", range = c(0, top)))
+      split <- paste(today, "12:00:00")
+      subplot(p1, p2, nrows = 2, shareX = TRUE, titleY = TRUE, heights = c(0.48, 0.52), margin = 0.04) |>
+        layout(barmode = "overlay", legend = list(orientation = "h", x = 0, y = 1.01, yanchor = "bottom"), margin = list(l = 50, r = 8, t = 8, b = 40),
+               shapes = list(list(type = "line", xref = "x", yref = "paper", x0 = split, x1 = split, y0 = 0, y1 = 1,
+                                  line = list(color = "#888888", width = 1, dash = "dot")))) |>
+        config(displayModeBar = FALSE)
     })
     output$fc_tbl <- renderDT({
       cs <- fc$calibration; sm <- fc$summary
