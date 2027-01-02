@@ -74,7 +74,7 @@
         "Maintainer": "Garrick Aden-Buie <garrick@posit.co>",
         "Repository": "RSPM",
         "Date/Publication": "2025-09-02 22:00:06 UTC",
-        "Built": "R 4.6.0; ; 2026-08-12 20:30:29 UTC; unix",
+        "Built": "R 4.6.0; ; 2027-01-02 05:18:44 UTC; unix",
         "RemoteType": "any",
         "RemotePkgRef": "any::DT",
         "RemoteRef": "any::DT",
@@ -3257,7 +3257,7 @@
       "checksum": "42004c09f83d9bfe3816b867c68723ae"
     },
     "data/rlgb.rds": {
-      "checksum": "585a519c11ca64d480353f89fc13b43c"
+      "checksum": "c2a22ada7967c550420991bb19f15956"
     }
   },
   "users": null
